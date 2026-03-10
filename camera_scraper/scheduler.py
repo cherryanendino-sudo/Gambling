@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from camera_scraper.config import ConfigManager
+from camera_scraper.discovery import DiscoveryEngine
 from camera_scraper.job_queue import JobQueue, ValidationJob
 from camera_scraper.logging_config import get_logger
 from camera_scraper.models import CameraFeed, ValidationResult
@@ -37,9 +38,15 @@ class Scheduler:
         self._validator = validator
         self._job_queue = job_queue
         self._config_manager = config_manager
+        self._discovery = DiscoveryEngine(
+            max_concurrent=10,
+            request_delay=2.0,
+            max_depth=2,
+        )
         self._running_operations: dict[str, bool] = {
             "scraping": False,
             "revalidation": False,
+            "discovery": False,
         }
         self._tasks: list[asyncio.Task] = []
         self._stop_event = asyncio.Event()
@@ -128,10 +135,72 @@ class Scheduler:
         the scraper would return feeds directly. For now we reconstruct
         from the scraper's last operation.
         """
-        # In the current architecture, feeds are returned by scrape_sources
-        # and passed through the job queue. This is a placeholder that the
-        # scheduler uses internally.
         return []
+
+    async def run_discovery(self) -> int:
+        """Run autonomous internet-wide discovery for public camera feeds.
+
+        Uses search engines, known directories, and link following to find
+        camera feeds without any pre-configured sources.
+
+        Returns:
+            Number of valid feeds stored.
+        """
+        if self._running_operations.get("discovery", False):
+            logger.info("Discovery already running, skipping")
+            return 0
+
+        self._running_operations["discovery"] = True
+        start_time = datetime.now(timezone.utc)
+
+        op_id = await self._repository.record_operation(
+            operation_type="discovery",
+            start_time=start_time,
+            status="running",
+        )
+
+        stored = 0
+        try:
+            feeds = await self._discovery.discover_all()
+            logger.info(f"Discovery found {len(feeds)} candidate feeds, validating...")
+
+            # Validate discovered feeds in batches
+            if feeds:
+                feed_urls = [f.url for f in feeds]
+                validations = await self._validator.batch_validate(feed_urls)
+
+                for feed, validation in zip(feeds, validations):
+                    if validation.is_valid:
+                        try:
+                            await self._repository.store_feed(feed, validation)
+                            stored += 1
+                        except Exception as e:
+                            logger.debug(f"Failed to store feed {feed.url}: {e}")
+
+            end_time = datetime.now(timezone.utc)
+            await self._repository.update_operation(
+                op_id=op_id,
+                end_time=end_time,
+                feeds_discovered=len(feeds),
+                feeds_validated=stored,
+                status="completed",
+            )
+            logger.info(
+                f"Discovery completed: {len(feeds)} found, {stored} valid and stored"
+            )
+
+        except Exception as e:
+            end_time = datetime.now(timezone.utc)
+            await self._repository.update_operation(
+                op_id=op_id,
+                end_time=end_time,
+                status="failed",
+            )
+            logger.error(f"Discovery operation failed: {e}", exc_info=True)
+        finally:
+            self._running_operations["discovery"] = False
+
+        return stored
 
     async def run_revalidation(self) -> None:
         """Execute a single revalidation operation.
@@ -241,9 +310,13 @@ class Scheduler:
         scrape_interval = config.scheduler.scraping_interval_minutes * 60
         reval_interval = config.scheduler.revalidation_interval_minutes * 60
 
+        # Discovery runs every 4 hours by default
+        discovery_interval = scrape_interval * 4
+
         logger.info(
             f"Scheduler started: scraping every {config.scheduler.scraping_interval_minutes}min, "
-            f"revalidation every {config.scheduler.revalidation_interval_minutes}min"
+            f"revalidation every {config.scheduler.revalidation_interval_minutes}min, "
+            f"discovery every {discovery_interval // 60}min"
         )
 
         self._stop_event.clear()
@@ -268,9 +341,21 @@ class Scheduler:
                 except asyncio.TimeoutError:
                     pass
 
+        async def discovery_loop():
+            # Run discovery on startup, then periodically
+            while not self._stop_event.is_set():
+                await self.run_discovery()
+                try:
+                    await asyncio.wait_for(
+                        self._stop_event.wait(), timeout=discovery_interval
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
         self._tasks = [
             asyncio.create_task(scraping_loop()),
             asyncio.create_task(revalidation_loop()),
+            asyncio.create_task(discovery_loop()),
         ]
 
     async def stop(self) -> None:

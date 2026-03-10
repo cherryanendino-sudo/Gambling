@@ -7,7 +7,9 @@ import io
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, Response
+import asyncio
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from camera_scraper.logging_config import get_logger
@@ -34,7 +36,7 @@ def _feed_to_dict(feed) -> dict:
     }
 
 
-def create_api(repository: Repository, config=None) -> FastAPI:
+def create_api(repository: Repository, config=None, scheduler=None) -> FastAPI:
     """Create and configure the FastAPI application.
 
     Args:
@@ -154,6 +156,31 @@ def create_api(repository: Repository, config=None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Feed not found")
         return _feed_to_dict(feed)
 
+    @app.post("/discover")
+    async def trigger_discovery(background_tasks: BackgroundTasks):
+        """Trigger an autonomous internet-wide discovery scan.
+
+        Searches the internet for public camera feeds using search engines,
+        known camera directories, and link following. Runs in the background.
+        """
+        if scheduler is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Scheduler not available",
+            )
+
+        if scheduler.is_running("discovery"):
+            return {
+                "status": "already_running",
+                "message": "A discovery operation is already in progress",
+            }
+
+        background_tasks.add_task(scheduler.run_discovery)
+        return {
+            "status": "started",
+            "message": "Discovery scan started in background. Check /health for progress.",
+        }
+
     @app.get("/health")
     async def get_health():
         """Return system health status.
@@ -163,12 +190,14 @@ def create_api(repository: Repository, config=None) -> FastAPI:
         active_count = await repository.get_active_feed_count()
         last_scrape = await repository.get_last_successful_operation("scraping")
         last_reval = await repository.get_last_successful_operation("revalidation")
+        last_discovery = await repository.get_last_successful_operation("discovery")
 
         return {
             "status": "healthy",
             "active_feed_count": active_count,
             "last_scraping_operation": last_scrape,
             "last_revalidation_operation": last_reval,
+            "last_discovery_operation": last_discovery,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

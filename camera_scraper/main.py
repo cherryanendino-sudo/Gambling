@@ -44,7 +44,7 @@ def create_application():
         config_manager=config_manager,
     )
 
-    api = create_api(repository, config)
+    api = create_api(repository, config, scheduler=scheduler)
 
     @api.on_event("startup")
     async def startup():
