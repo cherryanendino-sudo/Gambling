@@ -1,0 +1,21 @@
+# Source configurations for camera feed discovery
+# Each source defines a website to scrape for public camera feeds
+
+sources:
+  - url: "http://www.insecam.org/en/byrating/"
+    url_pattern: "http://.*\\.jpg|http://.*\\.mjpg|http://.*stream"
+    rate_limit_requests: 5
+    rate_limit_period: 60
+    enabled: true
+
+  - url: "http://www.insecam.org/en/bycountry/US/"
+    url_pattern: "http://.*\\.jpg|http://.*\\.mjpg|http://.*stream"
+    rate_limit_requests: 5
+    rate_limit_period: 60
+    enabled: true
+
+  - url: "https://www.earthcam.com/network/"
+    url_pattern: "https?://.*earthcam.*|https?://.*\\.jpg|https?://.*stream"
+    rate_limit_requests: 3
+    rate_limit_period: 60
+    enabled: false

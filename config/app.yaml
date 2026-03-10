@@ -1,0 +1,41 @@
+# Application configuration for the Public Camera Scraper
+
+database:
+  path: "data/camera_feeds.db"
+
+scheduler:
+  scraping_interval_minutes: 60
+  revalidation_interval_minutes: 360
+  enabled: true
+
+validator:
+  timeout_seconds: 10
+  max_concurrent: 20
+  supported_content_types:
+    - "image/jpeg"
+    - "image/png"
+    - "image/gif"
+    - "video/x-motion-jpeg"
+    - "multipart/x-mixed-replace"
+    - "application/octet-stream"
+    - "video/mp4"
+    - "video/webm"
+
+scraper:
+  default_rate_limit_requests: 10
+  default_rate_limit_period: 60
+  max_retries: 3
+
+revalidation:
+  failure_threshold: 5
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  default_page_size: 50
+  max_page_size: 200
+  export_max_feeds: 10000
+
+logging:
+  level: "INFO"
+  format: "json"
